@@ -1,0 +1,5 @@
+/asi/target/
+*.log
+ym_radio_state.*
+ym_radio_volume.txt
+ym_radio_loudness.*

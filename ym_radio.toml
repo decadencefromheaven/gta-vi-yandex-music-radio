@@ -1,0 +1,7 @@
+album_art = true
+normalize_music = true
+music_lufs = -14
+pause_on_start = true
+continuous_playback = false
+controller_skip = true
+world_radios = false
