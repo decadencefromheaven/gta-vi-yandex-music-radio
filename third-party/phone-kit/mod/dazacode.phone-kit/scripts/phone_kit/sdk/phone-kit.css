@@ -1,0 +1,64 @@
+/* phone-kit base style. The page is 345 x 603 CSS pixels, drawn at 2x on the phone's screen.
+   Apps override any of the variables. MIT OR Apache-2.0. */
+:root {
+  --pk-bg: #0b0b0c;
+  --pk-surface: #1a1a1d;
+  --pk-line: #2c2c31;
+  --pk-text: #f4f4f5;
+  --pk-muted: #9a9aa3;
+  --pk-accent: #f2f2f2;
+  --pk-focus: #ffffff;
+  --pk-radius: 14px;
+  --pk-pad: 16px;
+  --pk-font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--pk-bg);
+  color: var(--pk-text);
+  font: 400 15px/1.35 var(--pk-font);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  user-select: none;
+}
+html::-webkit-scrollbar, body::-webkit-scrollbar { display: none; }
+
+h1 { font-size: 26px; font-weight: 700; margin: 0 0 12px; letter-spacing: -0.01em; }
+h2 { font-size: 13px; font-weight: 600; margin: 20px 0 8px; color: var(--pk-muted); }
+p { margin: 0 0 10px; }
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+button {
+  display: block;
+  width: 100%;
+  padding: 13px var(--pk-pad);
+  border: 0;
+  border-radius: var(--pk-radius);
+  background: var(--pk-surface);
+  text-align: left;
+}
+
+:where(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea) {
+  width: 100%;
+  padding: 12px var(--pk-pad);
+  border: 1px solid var(--pk-line);
+  border-radius: var(--pk-radius);
+  background: var(--pk-surface);
+  outline: none;
+}
+
+/* The focused thing: the only highlight on screen, like the phone's own selection. */
+.pk-focus { outline: 2px solid var(--pk-focus); outline-offset: 2px; }
+.pk-editing { border-color: var(--pk-focus); }
+
+.pk-screen { min-height: 100%; padding: 22px var(--pk-pad) 28px; }
+.pk-list { display: grid; gap: 8px; }
+.pk-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.pk-muted { color: var(--pk-muted); }

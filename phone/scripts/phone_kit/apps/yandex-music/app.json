@@ -1,0 +1,12 @@
+{
+  "label": "Yandex Music",
+  "icon": "icon-round.png",
+  "capture_on_demand": true,
+  "capture_scale": 1.3333333333,
+  "native_player": true,
+  "files": {
+    "state": { "paths": ["{game}/plugins/ym-phone/state.json"], "access": "read" },
+    "cover": { "paths": ["{game}/plugins/ym-phone/cover.json"], "access": "read" },
+    "command": { "paths": ["{game}/plugins/ym-phone/command.json"], "access": "write" }
+  }
+}

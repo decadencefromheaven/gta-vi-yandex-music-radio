@@ -5,3 +5,6 @@ pause_on_start = true
 continuous_playback = false
 controller_skip = true
 world_radios = false
+
+# Enable only after installing the optional phone add-on.
+phone_app = false

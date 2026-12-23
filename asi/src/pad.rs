@@ -113,7 +113,7 @@ fn skips(last: u16, now: u16) -> impl Iterator<Item = Skip> {
 
 /// Queues the skips a new reading asks for (only while the game window is in front).
 fn note(last: u16, now: u16, front: bool) {
-    if !front { return; }
+    if !front || crate::phone::capturing_input() { return; }
     let new: Vec<Skip> = skips(last, now).collect();
     if new.is_empty() { return; }
     let mut p = presses();

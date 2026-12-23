@@ -21,6 +21,7 @@
 //! be running on any thread when FreeLibrary unmaps it.
 use crate::game::*;
 use crate::{log, songs};
+use crate::transport::{Action, Transport};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -28,7 +29,9 @@ use std::time::{Duration, Instant};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+    GlobalSystemMediaTransportControlsSessionMediaProperties as Props,
 };
+use windows_future::IAsyncOperation;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
@@ -123,6 +126,11 @@ struct Link {
     no_session_since: Option<Instant>, // our station on and no media session of Yandex Music since then
     loud: crate::loud::Loud,        // local files at the loudness of streamed songs
     art: crate::art::Art,           // the album cover as the wheel icon (ym_radio.toml album_art, default off)
+    phone: Option<crate::phone::Phone>,
+    transport: Transport,
+    media_props: Option<Props>,
+    props_request: Option<(Instant, IAsyncOperation<Props>)>,
+    next_props_try: Instant,
 }
 
 fn run() {
@@ -142,7 +150,11 @@ fn run() {
                        last_early: 0,
                        last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, continuous: false, start_check: None,
                        was_playing: false, session: false, no_session_told: false, no_session_since: None, loud,
-                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(true)) };
+                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(true)),
+                       transport: Transport::new(), media_props: None, props_request: None, next_props_try: Instant::now(),
+                       phone: if toml_bool(&toml, "phone_app").unwrap_or(false) {
+                           match crate::phone::Phone::new() { Ok(phone) => Some(phone), Err(e) => { log(&format!("phone: {e}")); None } }
+                       } else { None } };
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log("link: pause_on_start = false: Yandex Music playing outside the game is left alone"); }
     l.continuous = toml_bool(&toml, "continuous_playback").unwrap_or(false);
@@ -166,10 +178,13 @@ fn run() {
             std::thread::sleep(Duration::from_millis(50));
             #[cfg(feature = "dev")] crate::rec::drain();
             crate::songs::report();
-            if want_now() != l.last_want || l.art.due() || crate::pad::pending() { break; }
+            if want_now() != l.last_want || l.art.due() || crate::pad::pending() || l.transport.pending()
+                || l.phone.as_ref().is_some_and(|phone| phone.command_waiting()) { break; }
         }
     }
     // unload: Yandex Music playing for us (lowered) would come back at full volume; pause it first (not one to hand back)
+    l.transport.reset();
+    if let Some((_, op)) = l.props_request.take() { let _ = op.Cancel(); }
     if l.ours_playing && crate::inject::installed() && !(l.was_playing && !l.pause_on_start) {
         if let Err(e) = l.pause_spotify() { log(&format!("link: pause on exit failed: {e}")); }
     }
@@ -308,12 +323,12 @@ impl Link {
     }
 
     fn pause_spotify(&mut self) -> windows::core::Result<()> {
-        let mgr = match self.mgr.take() { Some(m) => m, None => Manager::RequestAsync()?.join()? };
+        let mgr = match self.mgr.take() { Some(m) => m, None => crate::transport::wait_until(Manager::RequestAsync()?, Instant::now() + Duration::from_secs(2))? };
         let sessions = mgr.GetSessions()?;
         for i in 0..sessions.Size()? {
             let s = sessions.GetAt(i)?;
             if s.SourceAppUserModelId().map(|id| crate::media_source::is_session(&id.to_string())).unwrap_or(false) {
-                s.TryPauseAsync()?.join()?;
+                crate::transport::wait_until(s.TryPauseAsync()?, Instant::now() + Duration::from_secs(2))?;
                 self.ours_playing = false;
                 log("link: Yandex Music paused (unload)");
                 break;
@@ -324,6 +339,28 @@ impl Link {
 
     fn state(&mut self, s: String) {
         if s != self.last_state { log(&format!("link: {s}")); self.last_state = s; }
+    }
+
+    fn refresh_media_props(&mut self, session: &Session) -> Option<Props> {
+        if self.props_request.is_none() && Instant::now() >= self.next_props_try {
+            self.next_props_try = Instant::now() + Duration::from_millis(200);
+            if let Ok(op) = session.TryGetMediaPropertiesAsync() { self.props_request = Some((Instant::now(), op)); }
+        }
+        if let Some((at, op)) = self.props_request.as_ref() {
+            match op.Status() {
+                Ok(status) if status.0 == 0 && at.elapsed() < Duration::from_secs(2) => {},
+                Ok(status) if status.0 == 0 => {
+                    let _ = op.Cancel();
+                    self.props_request = None;
+                    log("link: media metadata timed out; retaining the last known track");
+                }
+                _ => {
+                    if let Ok(props) = op.GetResults() { self.media_props = Some(props); }
+                    self.props_request = None;
+                }
+            }
+        }
+        self.media_props.clone()
     }
 
     fn tick(&mut self) -> windows::core::Result<()> {
@@ -397,7 +434,7 @@ impl Link {
         if self.mgr.is_none() {
             if Instant::now() < self.next_mgr_try { return Ok(()); }
             self.next_mgr_try = Instant::now() + Duration::from_secs(5);
-            self.mgr = Some(Manager::RequestAsync()?.join()?);
+            self.mgr = Some(crate::transport::wait_until(Manager::RequestAsync()?, Instant::now() + Duration::from_secs(2))?);
         }
         let Some(mgr) = self.mgr.as_ref() else { return Ok(()) };
         let sessions = mgr.GetSessions()?;
@@ -416,6 +453,15 @@ impl Link {
         if appeared && want { self.start_check = None; return Ok(()); }
         let skips = crate::pad::take(); // controller presses (pad.rs): acted on below, or dropped
         let Some(s) = spotify else {
+            self.transport.reset();
+            self.media_props = None;
+            self.next_props_try = Instant::now();
+            if let Some((_, op)) = self.props_request.take() { let _ = op.Cancel(); }
+            if let Some(phone) = self.phone.as_mut() {
+                phone.command(false, false);
+                phone.set_control("idle");
+                phone.publish(None, false, false, "", "", "");
+            }
             // Yandex Music running but not in Windows' media controls: the station can neither play it nor show its songs. A
             // Yandex Music that has played nothing since it started is often not there yet (it shows up with its first song);
             // one that never does has "Show desktop overlay when using media keys" off (#30). Said once, after a while
@@ -439,7 +485,26 @@ impl Link {
             return Ok(());
         };
         let status = s.GetPlaybackInfo()?.PlaybackStatus()?;
-        let mut playing = status == Status::Playing;
+        let playing = status == Status::Playing;
+        self.transport.observe(status);
+        self.transport.poll();
+        if want && !self.ours_playing { self.was_playing = playing; }
+        if want && playing { self.ours_playing = true; }
+        if let Some(phone) = self.phone.as_mut() {
+            use crate::phone::Command;
+            // A play request can tune the native radio before asking Yandex Music to play.
+            let ready = inj && !crate::close::closing();
+            if phone.approve_resume(want && ready) && !playing { self.transport.request(Action::Play, "phone"); }
+            if let Some(command) = phone.command(want && ready, ready) {
+                match command {
+                    Command::Activate => crate::phone_tune::request(false),
+                    Command::Resume => crate::phone_tune::request(true),
+                    Command::Pause => self.transport.request(Action::Pause, "phone"),
+                    Command::Next => self.transport.request(Action::Next, "phone"),
+                    Command::Previous => self.transport.request(Action::Previous, "phone"),
+                }
+            }
+        }
         // game start (pause_on_start): Yandex Music playing on the PC is paused once. The first look at its play state
         // decides (before anything else here can fail); a failed or refused pause is tried again until the deadline.
         if let Some(until) = self.start_check {
@@ -448,69 +513,44 @@ impl Link {
             } else if Instant::now() >= until {
                 self.start_check = None;
                 log("link: Yandex Music was playing when the game started and could not be paused");
-            } else if s.TryPauseAsync()?.join()? {
-                self.start_check = None;
-                playing = false;
-                log("link: Yandex Music was playing when the game started: paused (pause_on_start = false in ym_radio.toml keeps it playing)");
+            } else if self.transport.auto(&s, Action::Pause) {
+                log("link: pausing Yandex Music at game start");
             }
         }
         // controller skip (pad.rs): only while our station plays (Yandex Music playing for anything else is not ours to skip)
-        let mut sent = false;
-        for (at, k) in skips {
-            let what = if k == crate::pad::Skip::Next { "next song" } else { "previous song" };
-            // checked right before each skip: the calls above (or an earlier skip) take time, the player can tune away
-            if !crate::pad::fresh(at) { log(&format!("pad: {what} dropped (pressed too long ago)")); continue; }
-            if !want_now() { log("pad: skip ignored (the game is not playing the Yandex Music station)"); continue; }
-            sent = true;
-            let op = match k {
-                crate::pad::Skip::Next => s.TrySkipNextAsync(),
-                crate::pad::Skip::Previous => s.TrySkipPreviousAsync(),
-            };
-            // waited for 1 s at most (a Yandex Music that never answers must not hold up the volume, the station or an
-            // unload); its errors stay here (the rest of the tick goes on)
-            let res = op.and_then(|op| {
-                let t0 = Instant::now();
-                while op.Status()?.0 == 0 /* Started */ {
-                    if t0.elapsed() > Duration::from_secs(1) { return Ok(None); }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                op.GetResults().map(Some)
-            });
-            match res {
-                Ok(Some(true)) => log(&format!("link: {what} (controller)")),
-                Ok(Some(false)) => log(&format!("link: {what} (controller): Yandex Music refused")),
-                Ok(None) => log(&format!("link: {what} (controller): no answer from Yandex Music within 1 s")),
-                Err(e) => log(&format!("link: {what} (controller) failed: {e}")),
+        if !crate::phone::capturing_input() && want_now() {
+            if let Some((_, skip)) = skips.into_iter().rev().find(|(at, _)| crate::pad::fresh(*at)) {
+                self.transport.request(if skip == crate::pad::Skip::Next { Action::Next } else { Action::Previous }, "controller");
             }
         }
-        // a skip waited: `want` and `playing` above may be stale now (the player tuned away meanwhile); the rest is
-        // decided by the next tick from fresh reads
-        if sent { return Ok(()); }
-        let props = s.TryGetMediaPropertiesAsync()?.join()?;
-        let title = props.Title()?.to_string();
-        let artist = props.Artist()?.to_string();
-        let album = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
+        if self.transport.dispatch(&s, want_now()) == Some(Action::Play) { self.ours_playing = true; }
+        let props = self.refresh_media_props(&s);
+        let title = props.as_ref().and_then(|p| p.Title().ok()).map(|s| s.to_string()).unwrap_or_default();
+        let artist = props.as_ref().and_then(|p| p.Artist().ok()).map(|s| s.to_string()).unwrap_or_default();
+        let album = props.as_ref().and_then(|p| p.AlbumTitle().ok()).map(|s| s.to_string()).unwrap_or_default();
         self.last_playing = playing;
         crate::dance::MUSIC.store(playing, Ordering::Relaxed); // Lucia and Jason only dance while there is music
         // the station takes Yandex Music: was it already playing? (pause_on_start = false hands it back so)
-        if want && !self.ours_playing { self.was_playing = playing; }
-        if want && playing { self.ours_playing = true; }
         // closing() again: the media calls above can take a while, and a close meanwhile has put the volume back
-        if want && !playing && !crate::close::closing() {
-            s.TryPlayAsync()?.join()?; self.ours_playing = true;
+        if want && !playing && !self.phone.as_ref().is_some_and(|phone| phone.paused) && !crate::close::closing() {
+            if self.transport.auto(&s, Action::Play) { self.ours_playing = true; }
         } else if !want && playing && self.ours_playing && !grace {
             if self.was_playing && !self.pause_on_start {
                 self.ours_playing = false; // keeps playing; its volume comes back (SpotifyVolume, 600 ms)
                 log("link: Yandex Music handed back playing (it was playing before the station took it)");
             } else {
-                s.TryPauseAsync()?.join()?; self.ours_playing = false;
+                self.transport.auto(&s, Action::Pause);
             }
-        } else if !want && !playing && self.ours_playing && !grace {
+        } else if !want && matches!(status, Status::Paused | Status::Stopped | Status::Closed) && self.ours_playing && !grace && !self.transport.pending() {
             self.ours_playing = false; // paused by the player after leaving: no longer ours (a later tune-in asks again)
         }
-        if !title.is_empty() {
+        if let Some(phone) = self.phone.as_mut() {
+            phone.set_control(self.transport.notice());
+            phone.publish(Some(&s), want && inj, playing, &title, &artist, &album);
+        }
+        if let Some(props) = props.as_ref().filter(|_| !title.is_empty()) {
             let key = crate::loud::key(&title, &artist, &album);
-            self.art.tick(&props, &key);
+            self.art.tick(props, &key, self.phone.as_mut());
             // The desktop app provides metadata directly through Windows.
             // Normalize captured audio itself, without inspecting any service files.
             self.loud.tick(&key, &title, Some(true));

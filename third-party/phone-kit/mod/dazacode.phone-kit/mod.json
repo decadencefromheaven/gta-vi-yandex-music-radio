@@ -1,0 +1,14 @@
+{
+  "spec": 1,
+  "id": "dazacode.phone-kit",
+  "name": "phone-kit",
+  "version": "0.3.0",
+  "description": "A framework that changes the iFruit phone while keeping it the game's own: apps are web pages drawn on the handset's screen, with d-pad navigation and calls into the game. Apps are separate mods that ship scripts/phone_kit/apps/<id>/.",
+  "authors": ["dazacode"],
+  "license": "MIT OR Apache-2.0",
+  "kind": "plugin",
+  "framework": { "id": "vise", "version": ">=0.5.2" },
+  "entry": "plugins/phone-kit.asi",
+  "builds": ["xbox-1.0.2.1"],
+  "source": "https://github.com/dazacode/phone-kit"
+}

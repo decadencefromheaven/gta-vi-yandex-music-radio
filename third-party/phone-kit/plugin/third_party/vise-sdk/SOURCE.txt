@@ -1,0 +1,1 @@
+VISE SDK 0.5.2 (ABI 1.6), from VISE-Developer-SDK-0.5.2-windows-x64.zip (sha256 c5073ed7cb74935a1bdf7810b9470dd5f136a98bbe7e1bb24f04eaf95ef07e35)

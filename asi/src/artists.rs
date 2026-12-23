@@ -241,7 +241,7 @@ fn stale_link<'a>(last: &'a Option<(String, String, String)>, title: &str, album
 }
 
 /// Spotify's top-level, unowned windows with a title (the main one), visible ones first.
-fn spotify_windows() -> Vec<isize> {
+pub(crate) fn spotify_windows() -> Vec<isize> {
     use windows_sys::Win32::Foundation::{BOOL, HWND as RawHwnd, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     struct Found { pids: Vec<u32>, out: Vec<(bool, isize)> }
@@ -249,7 +249,27 @@ fn spotify_windows() -> Vec<isize> {
         let f = &mut *(lp as *mut Found);
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, &mut pid);
-        if f.pids.contains(&pid) && GetWindow(h, GW_OWNER).is_null() && GetWindowTextLengthW(h) > 0 {
+        // The Microsoft Store app may have its CoreWindow inside an ApplicationFrameHost window
+        // after reopening. Only include a frame containing a child owned by the known media process.
+        let mut belongs = f.pids.contains(&pid);
+        if !belongs {
+            let mut class = [0u16; 64];
+            let len = GetClassNameW(h, class.as_mut_ptr(), class.len() as i32);
+            if len > 0 && String::from_utf16_lossy(&class[..len as usize]) == "ApplicationFrameWindow" {
+                struct Child<'a> { pids: &'a [u32], found: bool }
+                unsafe extern "system" fn child(h: RawHwnd, lp: LPARAM) -> BOOL {
+                    let c = &mut *(lp as *mut Child<'_>);
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(h, &mut pid);
+                    c.found = c.pids.contains(&pid);
+                    i32::from(!c.found)
+                }
+                let mut c = Child { pids: &f.pids, found: false };
+                EnumChildWindows(h, Some(child), &mut c as *mut Child<'_> as LPARAM);
+                belongs = c.found;
+            }
+        }
+        if belongs && GetWindow(h, GW_OWNER).is_null() && GetWindowTextLengthW(h) > 0 {
             f.out.push((IsWindowVisible(h) != 0, h as isize));
         }
         1

@@ -47,12 +47,13 @@ impl Art {
     }
 
     /// Each link tick with the song's media properties (`key`: loud::key of the song).
-    pub fn tick(&mut self, props: &Props, key: &str) {
-        if !self.on { return; }
+    pub fn tick(&mut self, props: &Props, key: &str, mut phone: Option<&mut crate::phone::Phone>) {
+        if !self.on && phone.is_none() { return; }
         if key != self.key {
             self.key = key.to_string();
             self.started = Some(Instant::now());
             self.next = 0;
+            if let Some(phone) = phone.as_mut() { phone.cover(None); }
         }
         let Some(start) = self.started else { return };
         if self.next >= FETCH_AT.len() || start.elapsed() < FETCH_AT[self.next] { return; }
@@ -62,40 +63,45 @@ impl Art {
         self.next += 1;
         // compared with what the wheel shows or is about to (icon.rs): a cover it could not make is asked for again
         let none = |last: bool| if last && crate::icon::art_target().is_some() { crate::icon::show_art(None); };
-        let r = thumbnail(props).and_then(|t| match t {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let r = thumbnail(props, deadline).and_then(|t| match t {
             None => Ok(None),
             Some((raw, stream)) => {
                 // the same bytes as the last decode, and that cover on the wheel: nothing to do
-                if self.decoded.is_some_and(|(r, p)| r == raw && crate::icon::art_target() == Some(p)) { return Ok(Some(None)); }
-                Ok(decode(&stream, true)?.map(|px| Some((raw, px))))
+                if self.decoded.is_some_and(|(r, p)| r == raw
+                    && (!self.on || crate::icon::art_target() == Some(p))
+                    && phone.as_ref().is_none_or(|phone| phone.has_cover(p))) { return Ok(Some(None)); }
+                Ok(decode_until(&stream, true, deadline)?.map(|px| Some((raw, px))))
             }
         });
         match r {
             Ok(Some(Some((raw, px)))) => {
                 let h = hash(&px);
                 self.decoded = Some((raw, h));
-                if crate::icon::art_target() != Some(h) { crate::icon::show_art(Some((h, px))); }
+                if let Some(phone) = phone.as_mut() { phone.cover(Some((h, &px))); }
+                if self.on && crate::icon::art_target() != Some(h) { crate::icon::show_art(Some((h, px))); }
             }
             Ok(Some(None)) => {}
-            Ok(None) => none(last),
+            Ok(None) => { if self.on { none(last); } if last { if let Some(phone) = phone.as_mut() { phone.cover(None); } } },
             Err(e) => {
                 let s = format!("{e}");
                 if s != self.last_err { log(&format!("art: cover not read: {s}")); self.last_err = s; }
-                none(last);
+                if self.on { none(last); }
+                if last { if let Some(phone) = phone.as_mut() { phone.cover(None); } }
             }
         }
     }
 }
 
 /// The session's thumbnail: a hash of its bytes and the stream (None: the song has no cover).
-fn thumbnail(props: &Props) -> windows::core::Result<Option<(u64, IRandomAccessStream)>> {
+fn thumbnail(props: &Props, deadline: Instant) -> windows::core::Result<Option<(u64, IRandomAccessStream)>> {
     let Ok(thumb) = props.Thumbnail() else { return Ok(None) }; // no thumbnail: the call fails or gives null
-    let stream = thumb.OpenReadAsync()?.join()?;
+    let stream = crate::transport::wait_until(thumb.OpenReadAsync()?, deadline)?;
     let size = stream.Size()?;
     if size == 0 { return Ok(None); }
     if size > MAX_STREAM { return Err(windows::core::Error::new(windows::core::HRESULT(0x8007000Eu32 as i32), "thumbnail too big")); }
     let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
-    let n = reader.LoadAsync(size as u32)?.join()?;
+    let n = crate::transport::wait_until(reader.LoadAsync(size as u32)?, deadline)?;
     let mut bytes = vec![0u8; n as usize];
     reader.ReadBytes(&mut bytes)?;
     let _ = reader.DetachStream(); // the reader must not close the stream when it goes
@@ -137,8 +143,12 @@ pub(crate) fn decode_icon(bytes: &[u8]) -> windows::core::Result<Option<Vec<u8>>
 
 /// A picture as 256x256 RGBA8, row-major (None: no usable picture).
 fn decode(stream: &IRandomAccessStream, opaque: bool) -> windows::core::Result<Option<Vec<u8>>> {
+    decode_until(stream, opaque, Instant::now() + Duration::from_secs(3))
+}
+
+fn decode_until(stream: &IRandomAccessStream, opaque: bool, deadline: Instant) -> windows::core::Result<Option<Vec<u8>>> {
     stream.Seek(0)?;
-    let dec = BitmapDecoder::CreateAsync(stream)?.join()?;
+    let dec = crate::transport::wait_until(BitmapDecoder::CreateAsync(stream)?, deadline)?;
     let (w, h) = (dec.PixelWidth()?, dec.PixelHeight()?);
     // a strip (wider than 4:1) is no cover; its scaled size would also be huge
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w.max(h) > 4 * w.min(h) { return Ok(None); }
@@ -148,9 +158,8 @@ fn decode(stream: &IRandomAccessStream, opaque: bool) -> windows::core::Result<O
     t.SetScaledHeight(sh)?;
     t.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
     t.SetBounds(BitmapBounds { X: x, Y: y, Width: SIDE, Height: SIDE })?;
-    let data = dec.GetPixelDataTransformedAsync(BitmapPixelFormat::Rgba8, BitmapAlphaMode::Straight, &t,
-                                                ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)?
-        .join()?.DetachPixelData()?;
+    let data = crate::transport::wait_until(dec.GetPixelDataTransformedAsync(BitmapPixelFormat::Rgba8, BitmapAlphaMode::Straight, &t,
+                                                ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)?, deadline)?.DetachPixelData()?;
     if data.len() != crate::icon::PIXELS { return Ok(None); }
     let mut px = data.to_vec();
     if opaque { for a in px.iter_mut().skip(3).step_by(4) { *a = 255; } } // album covers stay opaque
@@ -213,6 +222,7 @@ mod tests {
 /// writes the current Spotify song's cover as 256x256 RGBA.
 #[cfg(test)]
 mod live {
+    use std::time::{Duration, Instant};
     #[test]
     #[ignore]
     fn current_cover() {
@@ -224,12 +234,12 @@ mod live {
             if !crate::media_source::is_session(&s.SourceAppUserModelId().unwrap().to_string()) { continue; }
             let p = s.TryGetMediaPropertiesAsync().unwrap().join().unwrap();
             let t0 = std::time::Instant::now();
-            let (raw, stream) = super::thumbnail(&p).unwrap().expect("a thumbnail");
+            let (raw, stream) = super::thumbnail(&p, Instant::now() + Duration::from_secs(3)).unwrap().expect("a thumbnail");
             let t1 = t0.elapsed();
             let px = super::decode(&stream, true).unwrap();
             println!("{} / {}: bytes hash {raw:#x} read in {t1:?}; {:?} decoded in {:?}", p.Title().unwrap(), p.Artist().unwrap(),
                      px.as_ref().map(|v| v.len()), t0.elapsed() - t1);
-            let (raw2, _) = super::thumbnail(&p).unwrap().unwrap();
+            let (raw2, _) = super::thumbnail(&p, Instant::now() + Duration::from_secs(3)).unwrap().unwrap();
             assert_eq!(raw, raw2, "the same thumbnail reads the same");
             if let (Some(px), Ok(out)) = (px, std::env::var("VI_ART_OUT")) { std::fs::write(out, px).unwrap(); }
             return;

@@ -1,0 +1,15 @@
+{
+  "spec": 1,
+  "id": "decadencefromheaven.yandex-music-phone",
+  "name": "Yandex Music (phone-kit app)",
+  "version": "0.2.0",
+  "authors": ["decadencefromheaven"],
+  "license": "MIT",
+  "kind": "data",
+  "framework": { "id": "vise", "version": ">=0.9.7" },
+  "entry": "scripts/phone_kit/apps/yandex-music/app.json",
+  "requires": { "dazacode.phone-kit": ">=0.3.0" },
+  "builds": ["xbox-1.0.2.1"]
+}
+
+
