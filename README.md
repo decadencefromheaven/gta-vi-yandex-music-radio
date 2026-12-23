@@ -23,6 +23,8 @@ An unofficial GTA VI (GTA 6) radio mod that adds Yandex Music as a separate stat
 
 ## In-game phone player (0.2.0)
 
+<img src="phone-player.png" alt="Yandex Music in-game phone player playing Fine Again by Seether, with live album artwork, timeline and playback controls" width="360">
+
 The optional phone app lets you open Yandex Music directly from the handset, view live artwork, track position and duration, and control playback. Playback can be activated from another radio station or with the radio off. The character must be in a vehicle or wearing headphones. The app displays an error if neither is available. The round icon, artwork-based theme and native player renderer help it fit the phone interface and respond faster.
 
 1. Complete the radio installation above using the 0.2.0 archive.
